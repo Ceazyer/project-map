@@ -1,0 +1,602 @@
+{
+  "version": 1,
+  "name": "Project Map · 开发计划",
+  "nodes": [
+    {
+      "id": 1,
+      "x": 0,
+      "y": -196,
+      "title": "Rust 桌面工作台",
+      "description": "用原生窗口与银灰工作台承载开发地图，保持单进程运行。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "原生窗口与高分屏缩放",
+          "done": true
+        },
+        {
+          "text": "绘制开放角线和状态灯",
+          "done": true
+        },
+        {
+          "text": "构建独立 EXE",
+          "done": true
+        }
+      ],
+      "files": [
+        "Cargo.toml",
+        "src/native.rs",
+        "src/paint.rs",
+        "build.rs"
+      ]
+    },
+    {
+      "id": 2,
+      "x": 0,
+      "y": 0,
+      "title": "模块与依赖",
+      "description": "用模块描述需求、待办和进度。连线从上游指向下游。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "四种状态与独立待办",
+          "done": true
+        },
+        {
+          "text": "阻止重复连线和环路",
+          "done": true
+        },
+        {
+          "text": "删除模块时清理连线",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/model.rs",
+        "src/commands.rs"
+      ]
+    },
+    {
+      "id": 3,
+      "x": 0,
+      "y": 196,
+      "title": "本地项目文件",
+      "description": "保存位置、连接与资源引用，写入前检查外部改动。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "读写 UTF-8 项目文件",
+          "done": true
+        },
+        {
+          "text": "临时文件替换与冲突检测",
+          "done": true
+        },
+        {
+          "text": "关闭后重新打开",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/storage.rs",
+        "src/main.rs"
+      ]
+    },
+    {
+      "id": 4,
+      "x": 352,
+      "y": -294,
+      "title": "画布与自动排版",
+      "description": "拖拽模块、平移缩放，按依赖层级重新排版。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "缩略图导航",
+          "done": true
+        },
+        {
+          "text": "拖动端口建立连接",
+          "done": true
+        },
+        {
+          "text": "缩放锚点与适应画布",
+          "done": true
+        },
+        {
+          "text": "撤销和重做",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/input.rs",
+        "src/ui.rs",
+        "src/main.rs"
+      ]
+    },
+    {
+      "id": 5,
+      "x": 352,
+      "y": -98,
+      "title": "实验分支",
+      "description": "选中实验时淡化主线，保留上下游连接和独立进度。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "分开统计实验和主线",
+          "done": true
+        },
+        {
+          "text": "实验模块转正",
+          "done": true
+        },
+        {
+          "text": "归档后恢复原连接",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/ui.rs",
+        "src/commands.rs",
+        "src/model.rs"
+      ]
+    },
+    {
+      "id": 6,
+      "x": 352,
+      "y": 98,
+      "title": "AI 任务交接",
+      "description": "从当前模块生成可复制的开发说明，带上待办和直接依赖。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "生成模块编号和说明",
+          "done": true
+        },
+        {
+          "text": "排除归档模块",
+          "done": true
+        },
+        {
+          "text": "列出关联路径并提供复制入口",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/model.rs",
+        "src/commands.rs",
+        "src/native.rs"
+      ]
+    },
+    {
+      "id": 7,
+      "x": 352,
+      "y": 294,
+      "title": "随项目移动的源码链接",
+      "description": "源码链接支持相对路径。移动项目继续定位，另存时保留原引用。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "相对地图目录解析路径",
+          "done": true
+        },
+        {
+          "text": "兼容旧的绝对路径",
+          "done": true
+        },
+        {
+          "text": "验证迁移与跨目录另存",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/storage.rs",
+        "src/commands.rs",
+        "src/main.rs"
+      ]
+    },
+    {
+      "id": 8,
+      "x": 704,
+      "y": -392,
+      "title": "自用地图与回归验证",
+      "description": "v0.1.1 完成 9 项单元测试和窗口回归。适应画布已避开底部控件。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "梳理已有功能与代码依赖",
+          "done": true
+        },
+        {
+          "text": "用正式地图启动应用",
+          "done": true
+        },
+        {
+          "text": "适应画布时避开缩放条与缩略图",
+          "done": true
+        },
+        {
+          "text": "验证任务和状态回写",
+          "done": true
+        },
+        {
+          "text": "验证关窗重开与默认项目",
+          "done": true
+        }
+      ],
+      "files": [
+        "README.md",
+        "build.ps1",
+        "src/main.rs",
+        "docs/verification-0.1.1.md"
+      ]
+    },
+    {
+      "id": 9,
+      "x": 704,
+      "y": -196,
+      "title": "外部进度刷新",
+      "description": "每 2 秒检查外部更新，F5 即时刷新。拖拽或编辑期间暂停载入。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "检查磁盘变更并支持 F5",
+          "done": true
+        },
+        {
+          "text": "编辑中保护本地内容",
+          "done": true
+        },
+        {
+          "text": "验证无效文件不会替换画布",
+          "done": true
+        },
+        {
+          "text": "验证实机刷新和回写",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/storage.rs",
+        "src/native.rs",
+        "src/main.rs",
+        "src/input.rs",
+        "docs/verification-0.1.1.md"
+      ]
+    },
+    {
+      "id": 10,
+      "x": 704,
+      "y": 0,
+      "title": "MCP 任务回写",
+      "description": "在 Codex 中读取模块和上下游，通过本地 MCP 回写进度、验证结果与文件引用。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "定义查询和更新接口",
+          "done": true
+        },
+        {
+          "text": "校验写入版本与作用范围",
+          "done": true
+        },
+        {
+          "text": "测试重复提交及冲突",
+          "done": true
+        },
+        {
+          "text": "注册到 Codex 并验证发现与调用",
+          "done": true
+        },
+        {
+          "text": "用本地图验证双向同步和重开",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/model.rs",
+        "src/storage.rs",
+        "src/server.rs",
+        "src/tools.rs",
+        "src/lib.rs",
+        "src/ui.rs",
+        "src/commands.rs",
+        "tools/check-codex.mjs",
+        "docs/mcp.md",
+        "src/main.rs",
+        "README.md",
+        "build.ps1"
+      ],
+      "report": "Codex 发现 5 个工具。M-010 完成交接、回写与重开验证，重复写入被拒绝。14 项 Rust 测试通过。"
+    },
+    {
+      "id": 11,
+      "x": 704,
+      "y": 196,
+      "title": "大型地图性能验证",
+      "description": "1000 个模块编辑后工作集约 15.1 MiB。平移加同步截图中位数从 217 降至 100 ms。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "生成多种规模的测试项目",
+          "done": true
+        },
+        {
+          "text": "记录工作集与交互延迟",
+          "done": true
+        },
+        {
+          "text": "评估历史快照与重绘开销",
+          "done": true
+        },
+        {
+          "text": "优化水平连线并用同一脚本复测",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/main.rs",
+        "src/ui.rs",
+        "src/paint.rs",
+        "tools/measure.ps1",
+        "docs/verification-0.1.1.md"
+      ]
+    },
+    {
+      "id": 12,
+      "x": 704,
+      "y": 392,
+      "title": "API模型接口",
+      "description": "支持引入API模型，与codex联动开发。根据需求可以调用ai自动润色，确认后建立待办清单。可以调用其他ai模型指挥codex进行代码生成，或是codex指挥其他ai模型进行代码编写。支持不同模型交叉代码审查，保障代码通过率",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "配置多个 API 模型并保护密钥",
+          "done": true
+        },
+        {
+          "text": "润色需求，预览并确认后追加待办",
+          "done": true
+        },
+        {
+          "text": "由 API 模型规划，交给 Codex 开发",
+          "done": true
+        },
+        {
+          "text": "Codex 调用模型生成代码建议",
+          "done": true
+        },
+        {
+          "text": "不同模型独立交叉审查",
+          "done": true
+        },
+        {
+          "text": "验证失败处理、数据保护及双向交接",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/ai.rs",
+        "src/transport.rs",
+        "src/workbench.rs",
+        "src/tools.rs",
+        "src/server.rs",
+        "tools/check-models.mjs",
+        "src/main.rs",
+        "src/native.rs",
+        "src/ui.rs",
+        "src/commands.rs",
+        "src/input.rs",
+        "src/storage.rs",
+        "src/lib.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.ps1",
+        "tools/check-codex.mjs",
+        "README.md",
+        "docs/mcp.md"
+      ],
+      "report": "v0.3.0 已完成。AI 工作台支持三组模型、Windows 凭据、计划预览与确认交接、代码建议、独立及双模型审查。18 项 Rust 测试通过。桌面实测取消不写盘、确认追加去重、保留勾选、交接回读，原有编辑与重开回归通过。Codex 客户端发现 9 个工具。真实 deepseek-v4.1-flash 通过合成样例的润色、代码生成和整数除法缺陷审查。测试端点仅列出一个模型，双 API 并发及单路限流通过本地模拟验证，尚未实测两个真实 API 模型。旧草稿冲突、未授权请求、重定向、异常响应和凭据回显保护均通过。未打包或上传。"
+    },
+    {
+      "id": 13,
+      "x": 1056,
+      "y": 392,
+      "title": "Codex × DeepSeek 自身代码交叉审查",
+      "description": "通过 Project Map MCP 审查实际 Rust 源码。独立分析、复现并修复问题，记录真实联动范围和回归结果。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "独立审查并通过 MCP 获取 DeepSeek 意见",
+          "done": true
+        },
+        {
+          "text": "复现并修复确认的问题",
+          "done": true
+        },
+        {
+          "text": "运行单元、桌面和联动回归，回写结果",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/ui.rs",
+        "src/model.rs",
+        "src/commands.rs",
+        "src/main.rs",
+        "src/tools.rs",
+        "src/storage.rs",
+        "src/workbench.rs",
+        "src/ai.rs",
+        "src/transport.rs",
+        "docs/verification-0.3.1.md",
+        "Cargo.toml",
+        "Cargo.lock",
+        "README.md",
+        "tools/check-codex.mjs"
+      ],
+      "report": "v0.3.1 交叉审查完成。通过 Codex MCP 的 review_code 取得 deepseek-v4.1-flash 四组独立意见和一次修复复核。双方确认交接链接被画布裁掉。修复提前完成导致交接丢失、取消勾选不重开、失败更新残留于内存副本的问题。DeepSeek 静态复核确认三处核心修复。另加强模型配置写锁、计划文本校验、同路径另存冲突保护及长链地图适应。24 项 Rust 测试通过，桌面常规与窄窗、状态、重开、AI 草稿和交接回读均通过。Codex 发现 9 个工具。本次三组大请求超时，改用函数级审查成功。已延长等待并提示超时费用风险，未重发大批次。详见 docs/verification-0.3.1.md。"
+    },
+    {
+      "id": 14,
+      "x": 1051,
+      "y": 578,
+      "title": "Codex指挥Deepseek编写模块",
+      "description": "由 Codex 指挥 DeepSeek API 模型完成模块代码编写；编写完成后，Codex 验收功能并进行代码审查，指出可优化点，交由 API 模型继续优化。",
+      "status": "Done",
+      "experiment": false,
+      "archived": false,
+      "tasks": [
+        {
+          "text": "明确待开发模块的功能范围、接口约束与验收标准",
+          "done": true
+        },
+        {
+          "text": "配置 Codex 与 DeepSeek API 模型的调用方式及协作流程",
+          "done": true
+        },
+        {
+          "text": "制定 Codex 向 API 模型下发开发任务的指令模板与代码规范",
+          "done": true
+        },
+        {
+          "text": "由 Codex 拆分模块开发任务并向 API 模型下达编写指令",
+          "done": true
+        },
+        {
+          "text": "由 API 模型完成模块代码编写并提交给 Codex",
+          "done": true
+        },
+        {
+          "text": "由 Codex 对模块进行功能验收并记录验收结果",
+          "done": true
+        },
+        {
+          "text": "由 Codex 对代码进行审查并识别可优化点",
+          "done": true
+        },
+        {
+          "text": "由 Codex 汇总优化点并向 API 模型下达优化指令",
+          "done": true
+        },
+        {
+          "text": "由 API 模型按优化点修改代码并提交优化结果",
+          "done": true
+        },
+        {
+          "text": "由 Codex 对优化后的功能与代码进行复验",
+          "done": true
+        },
+        {
+          "text": "整理开发、验收、审查与优化记录形成交付说明",
+          "done": true
+        }
+      ],
+      "files": [
+        "src/brief.rs",
+        "tests/brief.rs",
+        "src/workbench.rs",
+        "src/main.rs",
+        "src/input.rs",
+        "src/native.rs",
+        "src/ui.rs",
+        "src/commands.rs",
+        "src/tools.rs",
+        "src/server.rs",
+        "src/lib.rs",
+        "tools/check-codex.mjs",
+        "docs/m14/README.md",
+        "docs/m14/m14-initial.json",
+        "docs/m14/m14-optimize.json",
+        "docs/m14/m14-spec.txt",
+        "docs/m14/m14-optimize.txt",
+        "docs/mcp.md",
+        "README.md",
+        "src/transport.rs",
+        "Cargo.toml",
+        "Cargo.lock"
+      ],
+      "report": "v0.4.0 已交付「开发任务单」。Codex 规划公开接口和验收标准、编写独立测试并接入桌面与只读 MCP 工具 build_brief。DeepSeek 通过真实 generate_code 编写 src/brief.rs 初稿和优化版，格式化后与交付文件逐字节一致。初稿 4 组通过，新增 2 组测试复现 NUL 与换行缺陷；优化后 6 组全通过，按 96 KiB 预算增量写入。全项目 32 项 Rust 测试通过。真实 Codex 客户端发现 10 个工具，在 M-014 验证编号选择、反馈优化和地图版本不变。桌面两轮发送由本地模拟服务验证，另通过旧功能回归。两轮真实输出、指令和验收说明见 docs/m14/README.md。未打包或上传。"
+    }
+  ],
+  "links": [
+    [
+      1,
+      4
+    ],
+    [
+      2,
+      4
+    ],
+    [
+      2,
+      5
+    ],
+    [
+      2,
+      6
+    ],
+    [
+      3,
+      7
+    ],
+    [
+      4,
+      8
+    ],
+    [
+      5,
+      8
+    ],
+    [
+      7,
+      9
+    ],
+    [
+      7,
+      11
+    ],
+    [
+      5,
+      10
+    ],
+    [
+      5,
+      12
+    ],
+    [
+      12,
+      13
+    ],
+    [
+      12,
+      14
+    ]
+  ],
+  "next_id": 15
+}

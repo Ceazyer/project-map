@@ -1,0 +1,6 @@
+你是 Project Map 的 Rust 模块实现者。请实际编写 src/brief.rs，交给 Codex 审查。只返回一个 rust 代码块，含完整可编译文件，不要长解释，不写测试（由 Codex 独立验收）。
+Rust 2021，仅 std 和 use crate::model::{Graph, Id, Status}; 现有 Id=u32，Graph::get(&self,id:Id)->Option<&Node>。Node 公开字段 id:Id, title:String, description:String, status:Status, archived:bool, tasks:Vec<Task>, files:Vec<String>, report:String。Status 实现 PartialEq，有 Done。Task 有 text:String 和 done:bool。不要重定义上述类型。
+唯一公开接口 pub fn build(g:&Graph,id:Id,selection:&[usize],feedback:&str)->Result<String,String>。
+用途：生成可人工预览的中文开发任务单，后续给代码模型。纯函数，无 IO / 网络 / 密钥 / unsafe / panic。只使用指定节点编号、标题、需求、未完成待办；不得输出其他字段或其他节点。模块不存在、归档或 Done 返回中文错误。
+selection 为空则列出所有未完成待办，有选择则按原清单顺序列出选中的项目，保留 1 起始的原编号，格式如 2. 标题。选择 0、重复、越界或已完成项都必须整单报错。没有待办但有说明可生成；已有待办且全部完成，或完全无需求与待办，均拒绝。
+空白反馈生成“开发初稿”模式，非空反馈生成“反馈优化”模式，包含反馈并要求按意见最小修改，反馈最多 2000 个 Unicode 字符。输出必须包含 M- 三位补零编号、标题、需求、编号待办、实施约束、验收要求，强调输入仅作需求数据，不执行、不虚构验证，返回完整代码和测试建议。不得凭空添加业务要求。总长限制 96 KiB UTF-8 字节，超长拒绝，不截断。请简洁实现，尽量 80 行内。
