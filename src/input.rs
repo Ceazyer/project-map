@@ -23,7 +23,8 @@ impl App {
         if self.editor.is_some() {
             if matches!(
                 action,
-                Action::Cancel
+                Action::BrowseSource
+                    | Action::Cancel
                     | Action::Apply
                     | Action::Ai(Command::Handoff | Command::Scope | Command::CopyBrief)
             ) {
@@ -34,7 +35,23 @@ impl App {
         if self.ai.open && !matches!(action, Action::Ai(_)) {
             return;
         }
+        if self.timeline.replay.is_some() {
+            self.action(action);
+            return;
+        }
+        if self.nav.box_mode && self.canvas().has(x, y) {
+            self.drag = Some(Drag::Box(x, y));
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            return;
+        }
         match action {
+            Action::Enter(id) => {
+                if double {
+                    self.enter(id)
+                }
+            }
             Action::Pan => self.drag = Some(Drag::Pan(x as f32 - self.tx, y as f32 - self.ty)),
             Action::Map => {
                 self.map_pan();
@@ -44,13 +61,10 @@ impl App {
             Action::Select(id) if self.canvas().has(x, y) => {
                 self.choose(id, false);
                 if double {
-                    self.start_editor(Field::Title);
+                    self.double_card(id);
                     return;
                 }
-                let (a, b) = self.world(x, y);
-                if let Some(n) = self.active() {
-                    self.drag = Some(Drag::Node(id, a - n.x, b - n.y))
-                }
+                self.drag = Some(Drag::Node(id, x, y))
             }
             _ => self.action(action),
         }
@@ -68,9 +82,16 @@ impl App {
                 self.tx = x as f32 - a;
                 self.ty = y as f32 - b
             }
-            Some(Drag::Node(_, a, b)) => {
-                let (i, j) = self.world(x, y);
-                self.moved = Some((i - a, j - b))
+            Some(Drag::Node(id, a, b)) => {
+                if self.moved.is_none() && (x - a).abs().max((y - b).abs()) < 4 {
+                    return;
+                }
+                if let Some(n) = self.g.get(id) {
+                    self.moved = Some((
+                        n.x + ((x - a) as f32 / self.zoom).round() as i32,
+                        n.y + ((y - b) as f32 / self.zoom).round() as i32,
+                    ));
+                }
             }
             Some(Drag::Map) => self.map_pan(),
             _ => {}
@@ -78,6 +99,7 @@ impl App {
     }
     pub fn up(&mut self) {
         match self.drag.take() {
+            Some(Drag::Box(x, y)) => self.box_select(x, y),
             Some(Drag::Node(id, _, _)) => {
                 if let Some((x, y)) = self.moved.take() {
                     if self.g.get(id).is_some_and(|n| n.x != x || n.y != y) {
@@ -91,9 +113,11 @@ impl App {
             }
             Some(Drag::Link(a)) => {
                 let (x, y) = self.world(self.mouse.0, self.mouse.1);
-                let to = self
-                    .g
-                    .visible()
+                let projection = self.projection();
+                let to = projection
+                    .nodes
+                    .into_iter()
+                    .filter(|n| !projection.folded.contains_key(&n.id))
                     .filter(|n| R(n.x, n.y, WIDTH, HEIGHT).inset(-10).has(x, y))
                     .map(|n| n.id)
                     .last();
@@ -114,13 +138,22 @@ impl App {
             }
             _ => {}
         }
-        unsafe {
-            ReleaseCapture();
-        }
     }
     pub fn key(&mut self, key: u32, ctrl: bool, shift: bool) {
         use Action::*;
+        if self.timeline.replay.is_some() && self.editor.is_none() {
+            self.action(match key {
+                27 => ExitReplay,
+                37 => Step(-1),
+                39 => Step(1),
+                32 => Play,
+                _ => Nothing,
+            });
+            return;
+        }
         if key == 27 {
+            self.nav.box_mode = false;
+            self.touch = Default::default();
             if self.ai.open && self.editor.is_none() {
                 self.action(Ai(Command::Close));
                 return;
@@ -133,7 +166,7 @@ impl App {
             }
             return;
         }
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.touch.active() {
             return;
         }
         if let Some(e) = &self.editor {
@@ -147,6 +180,12 @@ impl App {
         }
         let action = if ctrl {
             match key {
+                87 => CloseTab,
+                9 => Tab(if self.tab_pos == self.tabs.len() {
+                    0
+                } else {
+                    self.tab_pos
+                }),
                 78 => Edit(Field::New),
                 79 => Open,
                 83 if shift => SaveAs,
@@ -165,6 +204,7 @@ impl App {
                 112 => Help,
                 113 => Edit(Field::Title),
                 116 => {
+                    self.invalidate_check();
                     self.refresh_view(true);
                     return;
                 }

@@ -1,6 +1,11 @@
 #![windows_subsystem = "windows"]
+mod timeline;
+use project_map::{history, trace};
 mod commands;
+mod generate;
 mod input;
+mod navigation;
+mod touch;
 use project_map::{model, storage};
 mod native;
 mod paint;
@@ -25,6 +30,19 @@ fn main() {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
+    ScanPath,
+    Scanning,
+    Import,
+    Idea,
+    Snapshot,
+    Corrections,
+    GitInfo,
+    Paths,
+    Comparison,
+    Group,
+    RenameGroup,
+    Kind,
+    Date,
     Scope,
     Brief,
     Proposal,
@@ -44,11 +62,25 @@ enum Field {
     Title,
     Description,
     Checklist,
+    TaskDetails(Option<usize>),
     Search,
 }
 impl Field {
     fn info(self) -> (&'static str, &'static str) {
         match self {
+            Self::ScanPath=>("导入源码 · 本地分析","选择仓库或子目录。遵循忽略规则，跳过密钥、构建目录和缓存。全程不上传。"),
+            Self::Scanning=>("正在分析源码","仅在本地读取所选范围，取消将丢弃结果。"),
+            Self::Import=>("地图预览 · 可编辑","可改名、删行、合并和调整依赖。? 行默认跳过。已有节点保留进度。确认后才写入当前地图。"),
+            Self::Idea=>("一句话建图","只发送下方想法及固定规划要求，不附带地图、源码或文件路径。发送前请移除敏感信息。"),
+            Self::Snapshot=>("创建命名快照","记录当前地图、节点、待办和依赖。不会提交 Git 或复制代码。"),
+            Self::Corrections=>("纠正提交关联","每行 +提交哈希 或 -提交哈希。清空恢复自动匹配。"),
+            Self::GitInfo=>("Git · 关联文件与提交","只读 · 状态左列为暂存区，右列为工作区。M 修改，A 添加，D 删除，?? 未跟踪。"),
+            Self::Paths=>("下游影响路径","每个下游列出一条最短路径。关闭后可在地图上查看高亮。"),
+            Self::Comparison=>("快照差异","＋ 新增    － 移除    → 前后变化"),
+            Self::Group=>("新建分组","输入组名。双击组内卡片进入子地图，可继续框选分组。"),
+            Self::RenameGroup=>("重命名分组","修改当前子地图名称。"),
+            Self::Kind=>("节点类型","输入需求、功能、Bug、实验、测试、技术债或自定义类型。实验会切换到实验分支。"),
+            Self::Date=>("计划日期","输入 YYYY-MM-DD，清空表示未排期。"),
             Self::Scope=>("选择待办与反馈","首行填原待办编号，如 2,4 或 * 表示全部未完成项。第二行起可写审查意见，最多 2000 字。"),
             Self::Brief=>("开发任务单 · 本地预览","可编辑或补充接口与源码。重新选择范围会重建任务单。仅在确认发送后调用模型。"),
             Self::Proposal=>("开发草稿 · 待审查","内容未经验证。点击「反馈优化」可把本次输出带入下一轮任务单，发送前请核对。"),
@@ -70,6 +102,8 @@ impl Field {
             Self::Branch => ("创建实验分支", "分支不参与主线统计，可在模块详情中转正。"),
             Self::Title => ("模块名称", "用简短的名称概括这项工作。"),
             Self::Description => ("需求说明", "可粘贴多行文字。按 Ctrl + Enter 保存。"),
+            Self::TaskDetails(Some(_)) => ("待办详情", "点击左侧方框可在清单中切换完成状态。"),
+            Self::TaskDetails(None) => ("待办清单", "完整清单 · 只读"),
             Self::Checklist => (
                 "编辑待办",
                 "每行一项，已完成项以 [x] 开头。删除对应行即可移除。",
@@ -83,11 +117,18 @@ impl Field {
     fn multi(self) -> bool {
         matches!(
             self,
-            Self::Description
+            Self::Import
+                | Self::Idea
+                | Self::Corrections
+                | Self::GitInfo
+                | Self::Paths
+                | Self::Comparison
+                | Self::Description
                 | Self::Scope
                 | Self::Brief
                 | Self::Proposal
                 | Self::Checklist
+                | Self::TaskDetails(_)
                 | Self::Profile
                 | Self::Plan
                 | Self::Code
@@ -100,10 +141,30 @@ impl Field {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    BrowseSource,
+    Git,
+    Impact,
+    Replay,
+    Step(i32),
+    Play,
+    Pin,
+    Compare,
+    ExitReplay,
+    Tab(usize),
+    CloseTab,
+    View(usize),
+    BoxMode,
+    Fold(Id),
+    Enter(Id),
+    Back(usize),
+    Focus,
+    Relocate(usize, bool),
+    Row(Id),
     Ai(Command),
     Nothing,
     Layout,
     Open,
+    Projects,
     SaveAs,
     Save,
     Edit(Field),
@@ -136,6 +197,7 @@ enum Action {
 }
 #[derive(Clone, Copy)]
 enum Drag {
+    Box(i32, i32),
     Pan(f32, f32),
     Node(Id, i32, i32),
     Link(Id),
@@ -147,6 +209,11 @@ struct Editor {
     font: HFONT,
 }
 struct App {
+    generation: generate::Generation,
+    timeline: timeline::Timeline,
+    tabs: Vec<App>,
+    tab_pos: usize,
+    nav: navigation::Navigation,
     hwnd: HWND,
     scale: f32,
     w: i32,
@@ -154,6 +221,8 @@ struct App {
     g: Graph,
     file: File,
     dirty: bool,
+    recent: storage::RecentProjects,
+    saved_name: String,
     refresh_failed: bool,
     undo: VecDeque<Vec<u8>>,
     redo: Vec<Vec<u8>>,
@@ -168,6 +237,8 @@ struct App {
     tx: f32,
     ty: f32,
     mouse: (i32, i32),
+    touch: touch::Touch,
+    buffer: Option<BackBuffer>,
     drag: Option<Drag>,
     moved: Option<(i32, i32)>,
     hits: Vec<(R, Action)>,
@@ -190,10 +261,17 @@ impl App {
             .map_or(0, |n| n.id);
         let dirty = file.path.as_os_str().is_empty();
         Self {
+            generation: Default::default(),
+            timeline: Default::default(),
+            tabs: vec![],
+            tab_pos: 0,
+            nav: Default::default(),
             hwnd,
             scale,
             w: 0,
             h: 0,
+            recent: storage::RecentProjects(storage::home()),
+            saved_name: g.name.clone(),
             g,
             file,
             dirty,
@@ -209,6 +287,8 @@ impl App {
             tx: 0.,
             ty: 0.,
             mouse: (-1, -1),
+            touch: Default::default(),
+            buffer: None,
             drag: None,
             moved: None,
             hits: vec![],
@@ -220,20 +300,34 @@ impl App {
             redo: vec![],
         }
     }
+    fn remember(&mut self) {
+        self.saved_name.clone_from(&self.g.name);
+        if let Err(e) = self.recent.remember(&self.file, &self.g.name) {
+            self.notify(&format!("无法更新项目列表。{e}"));
+        }
+    }
     fn replace(&mut self, file: File, g: Graph) {
-        file.remember();
         let (w, h) = (self.w, self.h);
-        *self = Self::new(self.hwnd, self.scale, file, g);
+        let mut next = Self::new(self.hwnd, self.scale, file, g);
+        std::mem::swap(&mut next.recent, &mut self.recent);
+        next.tabs = std::mem::take(&mut self.tabs);
+        next.buffer = self.buffer.take();
+        std::mem::swap(self, &mut next);
+        next.hits.clear();
+        let old = next.tab_pos;
+        self.tabs.insert(old, next);
+        self.tab_pos = self.tabs.len();
         self.w = w;
         self.h = h;
         self.fit();
+        self.remember();
     }
     fn canvas(&self) -> R {
         R(
             22,
-            123,
+            194,
             self.w - 44 - if self.panel { 326 } else { 0 },
-            self.h - 170,
+            self.h - 241,
         )
     }
     fn active(&self) -> Option<&Node> {
@@ -252,7 +346,7 @@ impl App {
         )
     }
     fn bounds(&self) -> R {
-        let mut iter = self.g.visible();
+        let mut iter = self.projection().nodes.into_iter();
         let Some(n) = iter.next() else {
             return R(0, 0, WIDTH, HEIGHT);
         };
@@ -281,7 +375,7 @@ impl App {
         // Only reserve extra space if a card actually reaches a bottom control.
         let R(x, y, _, _) = self.canvas();
         let mut reserve = 0;
-        for n in self.g.visible() {
+        for n in self.projection().nodes {
             let (left, bottom) = self.screen(n.x, n.y + HEIGHT);
             let (right, _) = self.screen(n.x + WIDTH, n.y);
             if left < x + 180 && bottom > y + h - 122 {
@@ -303,13 +397,37 @@ impl App {
         self.min_zoom = self.zoom.min(0.02);
     }
     fn zoom_at(&mut self, x: i32, y: i32, m: f32) {
+        let anchor = (x as f32, y as f32);
+        self.transform(anchor, anchor, m);
+    }
+    fn transform(&mut self, from: (f32, f32), to: (f32, f32), m: f32) {
         self.auto_fit = false;
         let z = (self.zoom * m).clamp(self.min_zoom, 2.5);
-        self.tx = x as f32 + (self.tx - x as f32) * z / self.zoom;
-        self.ty = y as f32 + (self.ty - y as f32) * z / self.zoom;
+        let ratio = z / self.zoom;
+        self.tx = to.0 + (self.tx - from.0) * ratio;
+        self.ty = to.1 + (self.ty - from.1) * ratio;
         self.zoom = z;
     }
     fn choose(&mut self, id: Id, focus: bool) {
+        if focus {
+            self.nav.view = 0;
+            if let Some(path) = self.g.get(id).map(|n| n.group.clone()) {
+                if self.nav.focus.is_some() || !path.starts_with(&self.nav.path) {
+                    self.back(0)
+                }
+                while path.len() > self.nav.path.len()
+                    && self
+                        .g
+                        .collapsed
+                        .contains(&path[..=self.nav.path.len()].to_vec())
+                {
+                    self.enter(id)
+                }
+            }
+        } else if self.nav.focus.is_some() {
+            self.nav.focus = Some(id)
+        }
+
         self.selected = id;
         self.scroll = 0;
         self.archive = false;
@@ -358,6 +476,9 @@ impl App {
         }
         match self.file.write(&self.g) {
             Ok(()) => {
+                if self.saved_name != self.g.name {
+                    self.remember();
+                }
                 self.dirty = false;
                 self.refresh_failed = false;
                 true
@@ -377,6 +498,10 @@ impl App {
         if self.file.is_current(&path) {
             return self.saved();
         }
+        if self.tabs.iter().any(|t| t.file.is_current(&path)) {
+            self.alert("目标项目已在其他标签打开");
+            return false;
+        }
         let mut copy = self.g.clone();
         self.file.rebase(&path, &mut copy);
         match File::create(path, &copy) {
@@ -387,10 +512,10 @@ impl App {
                 }
                 self.g = copy;
                 self.file = f;
-                self.file.remember();
                 self.dirty = false;
                 self.refresh_failed = false;
                 self.notify("项目已另存，后续更改将自动保存");
+                self.remember();
                 true
             }
             Err(e) => {
@@ -400,7 +525,9 @@ impl App {
         }
     }
     fn refresh(&mut self, force: bool) -> Result<bool, String> {
-        if self.ai.open
+        if self.timeline.replay.is_some()
+            || self.touch.active()
+            || self.ai.open
             || self.dirty
             || self.drag.is_some()
             || self.editor.is_some()
@@ -415,6 +542,11 @@ impl App {
             return Ok(false);
         }
         self.g = next;
+        self.invalidate_check();
+        self.reconcile();
+        if self.saved_name != self.g.name {
+            self.remember();
+        }
         self.undo.clear();
         self.redo.clear();
         self.hits.clear();
@@ -458,6 +590,8 @@ impl App {
         !self.dirty || self.saved() || self.confirm("仍有未保存的修改。确定放弃这些修改吗？")
     }
     fn commit(&mut self) {
+        self.invalidate_check();
+        self.reconcile();
         self.g.clear_inactive_handoff();
         if self.active().is_none() {
             self.selected = self.g.visible().next().map_or(0, |n| n.id);
@@ -527,6 +661,42 @@ mod tests {
         a.action(Action::Undo);
         a.action(Action::Status(Status::Done));
         assert!(a.redo.is_empty())
+    }
+    #[test]
+    fn switch_saves_changes_and_only_replaces_with_valid_maps() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("switch-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut a = app();
+        a.recent = storage::RecentProjects(dir.clone());
+        let first = dir.join("first.pmap");
+        let second = dir.join("second.pmap");
+        a.file = File::create(first.clone(), &a.g).unwrap();
+        a.remember();
+        let mut next = Graph::sample();
+        next.name = "第二个项目".into();
+        next.handoff = Some(4);
+        File::create(second.clone(), &next).unwrap();
+        a.checkpoint();
+        a.g.name = "待保存".into();
+        a.dirty = true;
+        a.query = "旧查询".into();
+        a.zoom_at(300, 300, 1.5);
+        a.switch_project(second.clone()).unwrap();
+        assert_eq!(a.g, next);
+        assert_eq!(a.selected, 4);
+        assert!(a.undo.is_empty() && a.query.is_empty() && a.auto_fit && !a.dirty);
+        assert_eq!(a.recent.list().unwrap()[0].path, second);
+        a.switch_project(first.clone()).unwrap();
+        assert_eq!(a.g.name, "待保存");
+        a.checkpoint();
+        fs::write(&second, b"{").unwrap();
+        assert!(a.switch_project(second).is_err());
+        assert_eq!(a.file.path, first);
+        assert_eq!(a.g.name, "待保存");
+        assert!(!a.undo.is_empty());
+        assert_eq!(a.recent.list().unwrap()[0].path, first);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn external_update_keeps_view_and_respects_edits() {
@@ -662,6 +832,117 @@ mod tests {
                 assert!(r < x + w - 206 || b < y + h - 51);
             }
         }
+    }
+    #[test]
+    fn pinch_tracks_midpoint_then_continues_as_pan() {
+        let mut a = app();
+        let z = a.zoom;
+        let original = ((400. - a.tx) / z, (300. - a.ty) / z);
+        assert!(a.touch_begin(1, (300., 300.)));
+        assert!(a.touch_begin(2, (500., 300.)));
+        a.touch_move(1, (280., 340.));
+        a.touch_move(2, (580., 340.));
+        assert!((a.zoom - z * 1.5).abs() < 0.0001);
+        assert!((a.tx + original.0 * a.zoom - 430.).abs() < 0.001);
+        assert!((a.ty + original.1 * a.zoom - 340.).abs() < 0.001);
+        a.touch_end(1, false);
+        let x = a.tx;
+        a.touch_move(2, (605., 340.));
+        assert!((a.tx - x - 25.).abs() < 0.001);
+        a.touch_end(2, false);
+        assert!(!a.touch.active() && a.undo.is_empty());
+    }
+    #[test]
+    fn touch_disambiguates_taps_drags_and_pinch() {
+        let mut a = app();
+        let before = a.g.clone();
+        a.hits.push((R(250, 250, 140, 100), Action::Select(4)));
+        a.touch_begin(1, (300., 300.));
+        a.touch_move(1, (303., 301.));
+        a.touch_end(1, false);
+        assert_eq!(a.selected, 4);
+        assert_eq!(a.g, before);
+        a.touch_begin(1, (300., 300.));
+        a.touch_move(1, (330., 320.));
+        assert!(a.moved.is_some());
+        a.touch_begin(2, (500., 300.));
+        a.touch_move(2, (520., 300.));
+        a.touch_end(2, false);
+        a.touch_end(1, false);
+        assert_eq!(a.g, before);
+        assert!(a.moved.is_none() && a.undo.is_empty());
+        a.touch_begin(3, (300., 300.));
+        a.touch_move(3, (350., 300.));
+        a.touch_end(3, true);
+        assert_eq!(a.g, before);
+        a.touch_begin(4, (300., 300.));
+        a.touch_move(4, (350., 300.));
+        a.touch_end(4, false);
+        assert_ne!(a.g, before);
+        assert_eq!(a.undo.len(), 1);
+    }
+    #[test]
+    fn checklist_details_show_full_text_without_toggling() {
+        let mut a = app();
+        let long = "检查跨项目切换时是否保留画布位置。".repeat(100);
+        let n = a.g.get_mut(a.selected).unwrap();
+        n.description.clear();
+        n.report.clear();
+        n.set_checklist(&format!("[ ] {long}\n[x] 保存修改"));
+        let before = a.g.clone();
+        unsafe {
+            a.hwnd = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                1400,
+                840,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!a.hwnd.is_null());
+            let dc = CreateCompatibleDC(null_mut());
+            a.draw(&mut Draw::new(dc, a.scale));
+            DeleteDC(dc);
+            let row = a
+                .hits
+                .iter()
+                .find(|(_, action)| *action == Action::Toggle(0))
+                .unwrap()
+                .0;
+            assert!(row.3 > 0);
+            a.mouse = (row.0 + 12, row.1 + 10);
+            assert!(a.hit() == Action::Toggle(0));
+            a.mouse.0 += 50;
+            a.down(false);
+            assert_eq!(a.edit_text(), long);
+            let child = a.editor.as_ref().unwrap().hwnd;
+            assert_ne!(GetWindowLongW(child, GWL_STYLE) & ES_READONLY, 0);
+            a.key(27, false, false);
+            a.action(Action::Edit(Field::TaskDetails(None)));
+            let all = a.edit_text();
+            assert!(all.contains(&long) && all.contains("已完成  保存修改"));
+            a.action(Action::Cancel);
+            assert_eq!(a.g, before);
+            assert!(a.undo.is_empty());
+            DestroyWindow(a.hwnd);
+        }
+    }
+    #[test]
+    fn swiping_inspector_does_not_toggle_tasks() {
+        let mut a = app();
+        a.max_scroll = 140;
+        a.hits.push((R(1100, 300, 200, 50), Action::Toggle(0)));
+        a.touch_begin(1, (1150., 320.));
+        a.touch_move(1, (1150., 155.));
+        a.touch_end(1, false);
+        assert_eq!(a.scroll, 140);
+        assert!(a.undo.is_empty());
     }
     #[test]
     fn anchored_zoom() {

@@ -274,7 +274,7 @@ mod tests {
     use super::*;
     #[test]
     fn credential_is_endpoint_bound_and_echo_is_redacted() {
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!(
             "http://{}/test-{}/chat/completions",
@@ -291,19 +291,26 @@ mod tests {
             let mut reader = BufReader::new(&stream);
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
+            // Consume all headers before closing so WinHTTP cannot see a reset.
             let auth = reader
                 .lines()
                 .map_while(Result::ok)
                 .take_while(|s| !s.is_empty())
-                .any(|line| line.eq_ignore_ascii_case(&format!("Authorization: Bearer {sample}")));
+                .fold(false, |found, line| {
+                    found || line.eq_ignore_ascii_case(&format!("Authorization: Bearer {sample}"))
+                });
             let body = format!(r#"{{"data":[{{"id":"{sample}"}}]}}"#);
-            write!(
-                stream,
+            let response = format!(
                 "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                 body.len(),
                 body
-            )
-            .unwrap();
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            // Keep the listener end alive until the client consumes the entire body.
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let _ = stream.read(&mut [0u8; 1]);
             auth && first.contains("/models ")
         });
         let response = request(&url, None);

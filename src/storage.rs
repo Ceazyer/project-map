@@ -117,6 +117,31 @@ impl File {
         if next.parent() == self.path.parent() {
             return;
         }
+        for frame in &mut graph.snapshots {
+            self.rebase(next, &mut frame.map);
+        }
+        for n in &mut graph.nodes {
+            if let Some(origin) = &mut n.imported {
+                for file in &mut origin.files {
+                    *file = reference(next, &self.resolve(file));
+                }
+                for key in &mut origin.keys {
+                    if let Some(path) = key.strip_prefix("source:") {
+                        *key = format!(
+                            "source:{}",
+                            reference(next, &self.resolve(path))
+                                .replace('\\', "/")
+                                .to_lowercase()
+                        );
+                    }
+                }
+            }
+            if let Some(base) = &mut n.baseline {
+                for (path, _) in &mut base.files {
+                    *path = reference(next, &self.resolve(path));
+                }
+            }
+        }
         for path in graph.nodes.iter_mut().flat_map(|n| &mut n.files) {
             *path = reference(next, &self.resolve(path));
         }
@@ -137,14 +162,6 @@ impl File {
         self.stamp = current;
         Ok(Some(g))
     }
-    pub fn remember(&self) {
-        if fs::create_dir_all(home()).is_ok() {
-            let _ = atomic(
-                &home().join("recent.txt"),
-                self.path.to_string_lossy().as_bytes(),
-            );
-        }
-    }
     pub fn write(&mut self, g: &Graph) -> Result<(), String> {
         g.validate()?;
         let bytes = serde_json::to_vec_pretty(g).map_err(|e| e.to_string())?;
@@ -163,18 +180,97 @@ impl File {
         Ok(())
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct RecentProject {
+    pub name: String,
+    pub path: PathBuf,
+    pub last_used: u64,
+}
+
+impl RecentProject {
+    pub fn available(&self) -> bool {
+        self.path.is_file() && fs::File::open(&self.path).is_ok()
+    }
+}
+
+pub struct RecentProjects(pub PathBuf);
+
+impl RecentProjects {
+    pub fn list(&self) -> std::io::Result<Vec<RecentProject>> {
+        match fs::read(self.0.join("recent.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut items = Vec::new();
+                if let Ok(path) = fs::read_to_string(self.0.join("recent.txt")) {
+                    let path = PathBuf::from(path.trim());
+                    if !path.as_os_str().is_empty() {
+                        items.push(RecentProject {
+                            name: path
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                            path,
+                            last_used: 0,
+                        });
+                    }
+                }
+                Ok(items)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn update(&self, edit: impl FnOnce(&mut Vec<RecentProject>)) -> std::io::Result<()> {
+        fs::create_dir_all(&self.0)?;
+        let path = self.0.join("recent.json");
+        let _lock = write_lock(&path)?;
+        let mut items = self.list()?;
+        edit(&mut items);
+        atomic(&path, &serde_json::to_vec_pretty(&items)?)
+    }
+
+    pub fn remember(&self, file: &File, name: &str) -> std::io::Result<()> {
+        if file.path.as_os_str().is_empty() {
+            return Ok(());
+        }
+        let path = std::path::absolute(&file.path)?;
+        self.update(|items| {
+            items.retain(|item| !file.is_current(&item.path));
+            items.insert(
+                0,
+                RecentProject {
+                    name: name.into(),
+                    path,
+                    last_used: std::time::UNIX_EPOCH
+                        .elapsed()
+                        .unwrap_or_default()
+                        .as_secs(),
+                },
+            );
+        })
+    }
+
+    pub fn remove(&self, path: &Path) -> std::io::Result<()> {
+        self.update(|items| items.retain(|item| item.path != path))
+    }
+
+    fn restore(&self) -> Option<(File, Graph)> {
+        self.list()
+            .ok()?
+            .into_iter()
+            .find_map(|item| File::load(item.path).ok())
+    }
+}
+
 pub fn startup() -> Result<(File, Graph), String> {
     if let Some(p) = std::env::args_os().nth(1) {
-        let project = File::load(p.into())?;
-        project.0.remember();
-        return Ok(project);
+        return File::load(p.into());
     }
     let dir = home();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    if let Ok(path) = fs::read_to_string(dir.join("recent.txt")) {
-        if Path::new(&path).exists() {
-            return File::load(path.into());
-        }
+    if let Some(project) = RecentProjects(dir.clone()).restore() {
+        return Ok(project);
     }
     let path = dir.join("示例项目.pmap");
     if path.exists() {
@@ -186,6 +282,42 @@ pub fn startup() -> Result<(File, Graph), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recent_projects_migrate_deduplicate_and_recover() {
+        let dir = std::env::temp_dir().join(format!("recent-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let recent = RecentProjects(dir.clone());
+        assert!(recent.list().unwrap().is_empty());
+        let g = Graph::sample();
+        let a = File::create(dir.join("甲.pmap"), &g).unwrap();
+        let b = File::create(dir.join("B.pmap"), &g).unwrap();
+        fs::write(dir.join("recent.txt"), a.path.to_str().unwrap()).unwrap();
+        assert_eq!(recent.restore().unwrap().1, g);
+        recent.remember(&a, &g.name).unwrap();
+        recent.remember(&b, &g.name).unwrap();
+        let alias = File::load(dir.join("b.pmap")).unwrap().0;
+        recent.remember(&alias, "改名").unwrap();
+        let items = RecentProjects(dir.clone()).list().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "改名");
+        assert!(items[0].last_used > 0 && items[0].available());
+        assert_eq!(items[1].path, a.path);
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&b.path)
+            .unwrap();
+        assert!(!items[0].available());
+        drop(locked);
+        fs::remove_file(&b.path).unwrap();
+        assert!(!items[0].available());
+        assert_eq!(recent.restore().unwrap().0.path, a.path);
+        recent.remove(&alias.path).unwrap();
+        recent.remove(&a.path).unwrap();
+        assert!(recent.list().unwrap().is_empty());
+        assert!(a.path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn moving_project_and_saving_copy() {
         let mut project = Graph::sample();
@@ -201,7 +333,16 @@ mod tests {
         let paths = &project.nodes[1].files;
         assert_eq!(file.resolve(&paths[0]), Path::new(r"C:\moved\src\main.rs"));
         assert_eq!(file.resolve(&paths[1]), Path::new(absolute));
+        project.nodes[1].baseline = Some(crate::trace::Baseline {
+            head: String::new(),
+            files: vec![("src/main.rs".into(), "test".into())],
+        });
+        project.snapshot("迁移前".into()).unwrap();
         file.rebase(Path::new(r"D:\backup\copy.pmap"), &mut project);
+        for g in [&project, &project.snapshots[0].map] {
+            let n = &g.nodes[1];
+            assert_eq!(n.baseline.as_ref().unwrap().files[0].0, n.files[0]);
+        }
         assert_eq!(
             Path::new(&project.nodes[1].files[0]),
             Path::new(r"C:\moved\src\main.rs")

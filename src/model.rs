@@ -35,11 +35,32 @@ pub struct Node {
     pub experiment: bool,
     pub archived: bool,
     pub tasks: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub date: String,
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub report: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<crate::trace::Baseline>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<crate::import::Origin>,
 }
 impl Node {
+    pub fn category(&self) -> &str {
+        if self.experiment {
+            "实验"
+        } else if self.kind.is_empty() {
+            "功能"
+        } else {
+            &self.kind
+        }
+    }
     pub fn has_pending(&self) -> bool {
         self.tasks.iter().any(|t| !t.done)
     }
@@ -90,6 +111,10 @@ pub struct Graph {
     pub links: Vec<(Id, Id)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Id>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<crate::history::Snapshot>,
     next_id: Id,
 }
 impl Graph {
@@ -99,7 +124,9 @@ impl Graph {
             name,
             nodes: vec![],
             links: vec![],
+            collapsed: vec![],
             next_id: 1,
+            snapshots: vec![],
             handoff: None,
         }
     }
@@ -209,8 +236,14 @@ impl Graph {
             experiment,
             archived: false,
             tasks: vec![],
+            group: vec![],
+            kind: String::new(),
+            date: String::new(),
             files: vec![],
             report: String::new(),
+            baseline: None,
+            corrections: vec![],
+            imported: None,
         });
         if let Some(from) = parent {
             self.links.push((from, id))
@@ -219,6 +252,8 @@ impl Graph {
     }
     pub fn remove(&mut self, id: Id) {
         self.nodes.retain(|n| n.id != id);
+        self.collapsed
+            .retain(|p| self.nodes.iter().any(|n| n.group.starts_with(p)));
         self.clear_inactive_handoff();
         self.links.retain(|&(a, b)| a != id && b != id)
     }
@@ -282,6 +317,12 @@ impl Graph {
         }
     }
     pub fn validate(&self) -> Result<(), String> {
+        for frame in &self.snapshots {
+            if !frame.map.snapshots.is_empty() || frame.name.trim().is_empty() {
+                return Err("历史快照格式无效".into());
+            }
+            frame.map.validate()?;
+        }
         let ids: HashSet<_> = self.nodes.iter().map(|n| n.id).collect();
         if self.version != 1
             || self.handoff.is_some_and(|id| {
@@ -298,6 +339,7 @@ impl Graph {
             || self.links.iter().collect::<HashSet<_>>().len() != self.links.len()
             || self.nodes.iter().any(|n| {
                 n.title.trim().is_empty()
+                    || n.group.iter().any(|p| p.trim().is_empty())
                     || n.id == 0
                     || n.id >= self.next_id
                     || n.x.unsigned_abs() > 10_000_000

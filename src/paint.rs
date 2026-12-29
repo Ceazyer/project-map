@@ -69,8 +69,64 @@ pub fn font(height: i32, style: i32) -> HFONT {
         )
     }
 }
+// Keep the compatible bitmap selected for its lifetime. Deleting the memory
+// DC first releases its selection so the bitmap can then be deleted.
+struct Bitmap {
+    dc: HDC,
+    bitmap: HBITMAP,
+}
+impl Bitmap {
+    unsafe fn new(source: HDC, w: i32, h: i32) -> Option<Self> {
+        let dc = CreateCompatibleDC(source);
+        if dc.is_null() {
+            return None;
+        }
+        let bitmap = CreateCompatibleBitmap(source, w, h);
+        let result = Self { dc, bitmap };
+        if bitmap.is_null() || SelectObject(dc, bitmap).is_null() {
+            return None;
+        }
+        Some(result)
+    }
+}
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.dc);
+            DeleteObject(self.bitmap);
+        }
+    }
+}
+pub struct BackBuffer {
+    pub size: (i32, i32, f32),
+    pub draw: Draw,
+    _frame: Bitmap,
+}
+impl BackBuffer {
+    pub unsafe fn new(source: HDC, size: (i32, i32, f32), logical: (i32, i32)) -> Option<Self> {
+        let (w, h, scale) = size;
+        let frame = Bitmap::new(source, w, h)?;
+        let mut draw = Draw::new(frame.dc, scale);
+        if let Some(bg) = Bitmap::new(source, w, h) {
+            Draw::new(bg.dc, scale).surface(logical.0, logical.1);
+            draw.background = Some((bg, w, h));
+        }
+        Some(Self {
+            size,
+            draw,
+            _frame: frame,
+        })
+    }
+}
+struct Thumbnail {
+    stamp: std::time::SystemTime,
+    bitmap: Bitmap,
+    size: (i32, i32),
+}
 pub struct Draw {
+    previews: HashMap<std::path::PathBuf, Thumbnail>,
     pub dc: HDC,
+    background: Option<(Bitmap, i32, i32)>,
     scale: f32,
     fonts: HashMap<(i32, i32), HFONT>,
 }
@@ -90,6 +146,8 @@ impl Draw {
         }
         Self {
             dc,
+            previews: HashMap::new(),
+            background: None,
             scale,
             fonts: HashMap::new(),
         }
@@ -234,6 +292,12 @@ impl Draw {
 impl Draw {
     // Approximate the ZIP LAB silver gradient with a small, fixed-size mesh.
     pub fn surface(&self, w: i32, h: i32) {
+        if let Some((bg, width, height)) = &self.background {
+            unsafe {
+                BitBlt(self.dc, 0, 0, *width, *height, bg.dc, 0, 0, SRCCOPY);
+            }
+            return;
+        }
         const N: u32 = 16;
         let mut v = Vec::with_capacity(289);
         let mut t = Vec::with_capacity(512);
@@ -306,6 +370,82 @@ impl Draw {
             );
             gp::GdipDeleteBrush(brush.cast());
             gp::GdipDeleteGraphics(g);
+        }
+    }
+}
+impl Draw {
+    pub fn preview(&mut self, path: &std::path::Path, r: R) -> bool {
+        let Ok(stamp) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+            return false;
+        };
+        let size = (self.px(r.2), self.px(r.3));
+        if !self
+            .previews
+            .get(path)
+            .is_some_and(|t| t.stamp == stamp && t.size == size)
+        {
+            let Some(bitmap) = (unsafe { Bitmap::new(self.dc, size.0, size.1) }) else {
+                return false;
+            };
+            let target = Draw::new(bitmap.dc, self.scale);
+            let area = R(0, 0, r.2, r.3);
+            target.fill(area, SILVER);
+            if !target.decode_image(path, area) {
+                return false;
+            }
+            // Cache only the scaled pixels, releasing GDI+ file handles before returning.
+            if self.previews.len() >= 12 {
+                self.previews.clear()
+            }
+            self.previews.insert(
+                path.into(),
+                Thumbnail {
+                    stamp,
+                    bitmap,
+                    size,
+                },
+            );
+        }
+        unsafe {
+            BitBlt(
+                self.dc,
+                self.px(r.0),
+                self.px(r.1),
+                size.0,
+                size.1,
+                self.previews[path].bitmap.dc,
+                0,
+                0,
+                SRCCOPY,
+            ) != 0
+        }
+    }
+    fn decode_image(&self, path: &std::path::Path, r: R) -> bool {
+        unsafe {
+            let mut img = null_mut();
+            if gp::GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut img) != 0 {
+                return false;
+            }
+            let (mut w, mut h) = (0, 0);
+            gp::GdipGetImageWidth(img, &mut w);
+            gp::GdipGetImageHeight(img, &mut h);
+            let mut g = null_mut();
+            let mut ok = false;
+            if w > 0 && h > 0 && gp::GdipCreateFromHDC(self.dc, &mut g) == 0 {
+                let z = (r.2 as f32 / w as f32).min(r.3 as f32 / h as f32);
+                let (a, b) = ((w as f32 * z) as i32, (h as f32 * z) as i32);
+                ok = gp::GdipDrawImageRectI(
+                    g,
+                    img,
+                    self.px(r.0 + (r.2 - a) / 2),
+                    self.px(r.1 + (r.3 - b) / 2),
+                    self.px(a),
+                    self.px(b),
+                ) == 0;
+                gp::GdipDeleteGraphics(g);
+            }
+            gp::GdipDisposeImage(img);
+            ok
         }
     }
 }

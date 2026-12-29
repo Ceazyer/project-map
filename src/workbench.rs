@@ -3,6 +3,7 @@ use project_map::ai::{self, Job, Profile, Profiles};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    Idea,
     Open,
     Close,
     Choose(usize),
@@ -88,6 +89,7 @@ impl Workbench {
 }
 impl App {
     pub fn cancel_edit(&mut self) {
+        self.cancel_generation();
         let back = self.ai.back.take();
         self.close_editor();
         if let Some((field, text)) = back {
@@ -120,10 +122,19 @@ impl App {
         if self.editor.is_some() && !matches!(c, Handoff | Scope | CopyBrief) {
             return Ok(());
         }
-        if !self.ai.open && c != Open {
+        if !self.ai.open && !matches!(c, Open | Idea) {
             return Ok(());
         }
         match c {
+            Idea => {
+                self.ai.reload()?;
+                self.ai.open = true;
+                if self.ai.current().is_ok() {
+                    self.start_text(Field::Idea, String::new());
+                } else {
+                    self.notify("请配置或选择模型，再点击「一句话建图」")
+                }
+            }
             Open => {
                 self.ai.reload()?;
                 self.ai.open = true;
@@ -310,7 +321,12 @@ impl App {
                 }
                 self.ai.reset_brief();
             }
-            Field::Brief | Field::Code | Field::Plan | Field::Review | Field::Cross => {
+            Field::Idea
+            | Field::Brief
+            | Field::Code
+            | Field::Plan
+            | Field::Review
+            | Field::Cross => {
                 let p = self.ai.current()?.clone();
                 let second = if f == Field::Cross {
                     Some(self.ai.partner().ok_or("需要第二个模型")?.clone())
@@ -324,8 +340,15 @@ impl App {
                 if let Some(q) = &second {
                     to.push_str(&format!("\n{}\n{}", q.model, q.url));
                 }
-                if !self.confirm(&format!("确认发送编辑框中的文字？调用可能计费。\n{to}"))
-                {
+                let consent = if f == Field::Idea {
+                    if value.chars().count() > 2000 {
+                        return Err("项目想法最多 2000 字".into());
+                    }
+                    format!("发送给以下模型？调用可能计费。\n{to}\n\n范围：固定规划要求和下方想法（{} 字节）。不发送地图、关联路径或源码。\n\n{}",value.len(),value)
+                } else {
+                    format!("确认发送编辑框中的文字？调用可能计费。\n{to}")
+                };
+                if !self.confirm(&consent) {
                     return Ok(());
                 }
                 let input = value.to_owned();
@@ -350,12 +373,15 @@ impl App {
                         })
                     } else {
                         let job = match f {
+                            Field::Idea => Job::Map,
                             Field::Plan => Job::Plan,
                             Field::Code | Field::Brief => Job::Code,
                             _ => Job::Review,
                         };
                         ai::run(&p, job, &input).map(|s| {
-                            if f == Field::Plan {
+                            if f == Field::Idea {
+                                (Field::Import, s)
+                            } else if f == Field::Plan {
                                 (Field::Draft, s)
                             } else if f == Field::Brief {
                                 (Field::Proposal, s)
@@ -385,6 +411,16 @@ impl App {
         }
         let retry = self.ai.retry.take();
         match result {
+            Ok((Field::Import, text)) => {
+                if let Err(e) =
+                    project_map::import::idea(&text).and_then(|draft| self.preview_import(draft))
+                {
+                    self.alert(&e);
+                    if let Some((f, text)) = retry {
+                        self.start_text(f, text)
+                    }
+                }
+            }
             Ok((field, text)) => self.start_text(field, text),
             Err(e) => {
                 self.alert(&e);
@@ -409,7 +445,7 @@ impl App {
         d.frame(r, 18, ACTION);
         d.label(R(x + 26, y + 16, 190, 36), "AI 工作台", 21, 1, INK);
         d.label(
-            R(x + 168, y + 18, 285, 34),
+            R(x + 168, y + 18, 164, 34),
             &format!(
                 "M-{:03}    /    {}",
                 self.selected,
@@ -431,6 +467,13 @@ impl App {
             );
             return;
         }
+        self.button(
+            d,
+            R(x + 336, y + 20, 120, 30),
+            "一句话建图",
+            Ai(Idea),
+            false,
+        );
         self.button(
             d,
             R(x + 467, y + 20, 126, 30),

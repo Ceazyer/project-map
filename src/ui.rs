@@ -64,62 +64,74 @@ impl App {
         self.hits.clear();
         let (w, h) = (self.w, self.h);
         d.surface(w, h);
-        self.header(d);
-        self.graph(d);
-        if self.panel {
-            self.inspector(d)
-        }
-        let y = h - 42;
-        d.dot(
-            31,
-            y + 20,
-            4,
-            if self.dirty || self.refresh_failed {
-                0xd14b43
-            } else {
-                GREEN
-            },
-        );
-        let info = if self.status.is_empty() {
-            if self.dirty {
-                "未保存 · 请另存为新文件"
-            } else if self.refresh_failed {
-                "外部文件暂不可用，保留当前地图 · F5 重试"
-            } else {
-                "已自动保存"
+        if self.timeline.replay.is_some() {
+            self.draw_playback(d);
+            if self.editor.is_none() {
+                return;
             }
         } else {
-            self.status.as_str()
-        };
-        d.label(
-            R(45, y, w / 2 - 60, 40),
-            info,
-            12,
-            0,
-            if self.dirty || self.refresh_failed {
-                RED
+            self.header(d);
+            self.navigation_bar(d);
+            if self.nav.view == 0 {
+                self.graph(d, false)
             } else {
-                MUTED
-            },
-        );
-        if self.status.is_empty() && !self.dirty && !self.refresh_failed {
-            d.label(
-                R(135, y, w / 2 - 150, 40),
-                &self.file.path.to_string_lossy(),
-                12,
-                2,
-                MUTED,
+                self.rows(d)
+            }
+            if self.panel {
+                self.inspector(d)
+            }
+            let y = h - 42;
+            d.dot(
+                31,
+                y + 20,
+                4,
+                if self.dirty || self.refresh_failed {
+                    0xd14b43
+                } else {
+                    GREEN
+                },
             );
-            self.hits.push((R(130, y, w / 2 - 145, 40), Reveal));
+            let info = if self.status.is_empty() {
+                if self.dirty {
+                    "未保存 · 请另存为新文件"
+                } else if self.refresh_failed {
+                    "外部文件暂不可用，保留当前地图 · F5 重试"
+                } else {
+                    "已自动保存"
+                }
+            } else {
+                self.status.as_str()
+            };
+            d.label(
+                R(45, y, w / 2 - 60, 40),
+                info,
+                12,
+                0,
+                if self.dirty || self.refresh_failed {
+                    RED
+                } else {
+                    MUTED
+                },
+            );
+            if self.status.is_empty() && !self.dirty && !self.refresh_failed {
+                d.label(
+                    R(135, y, w / 2 - 150, 40),
+                    &self.file.path.to_string_lossy(),
+                    12,
+                    2,
+                    MUTED,
+                );
+                self.hits.push((R(130, y, w / 2 - 145, 40), Reveal));
+            }
+            d.text(
+                R(w / 2, y, w / 2 - 24, 40),
+                "拖动画布平移     /     滚轮缩放     /     从模块右侧圆点拖出连线",
+                12,
+                0,
+                MUTED,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
+            );
         }
-        d.text(
-            R(w / 2, y, w / 2 - 24, 40),
-            "拖动画布平移     /     滚轮缩放     /     从模块右侧圆点拖出连线",
-            12,
-            0,
-            MUTED,
-            DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
-        );
         if self.ai.open && self.editor.is_none() {
             self.draw_ai(d);
         }
@@ -134,10 +146,58 @@ impl App {
             d.frame(r, 18, ACTION);
             let (title, hint) = f.info();
             d.label(R(x + 22, y + 13, w - 44, 32), title, 19, 1, INK);
-            d.label(R(x + 22, y + 44, w - 44, 28), hint, 13, 0, MUTED);
+            let detail = match (f, self.active()) {
+                (Field::TaskDetails(Some(i)), Some(n)) => n.tasks.get(i).map(|t| {
+                    format!(
+                        "第 {} / {} 项   ·   {}   ·   {}",
+                        i + 1,
+                        n.tasks.len(),
+                        if t.done { "已完成" } else { "未完成" },
+                        n.title
+                    )
+                }),
+                (Field::TaskDetails(None), Some(n)) => {
+                    let (done, total) = n.progress();
+                    Some(format!("已完成 {done} / {total}   ·   {}", n.title))
+                }
+                _ => None,
+            };
+            d.label(
+                R(x + 22, y + 44, w - 44, 28),
+                detail.as_deref().unwrap_or(hint),
+                13,
+                0,
+                MUTED,
+            );
             let area = R(x + 20, y + 82, w - 40, h - 150);
             d.fill(area, 0xffffff);
             d.border(area, ACTION);
+            if matches!(
+                f,
+                Field::TaskDetails(_) | Field::GitInfo | Field::Paths | Field::Comparison
+            ) {
+                self.button(d, R(x + w - 112, y + h - 51, 90, 32), "关闭", Cancel, true);
+                return;
+            }
+            if f == Field::ScanPath {
+                self.button(
+                    d,
+                    R(x + 22, y + h - 51, 116, 32),
+                    "浏览目录…",
+                    BrowseSource,
+                    false,
+                );
+            }
+            if f == Field::Scanning {
+                self.button(
+                    d,
+                    R(x + w - 112, y + h - 51, 90, 32),
+                    "取消扫描",
+                    Cancel,
+                    false,
+                );
+                return;
+            }
             if matches!(f, Field::Brief | Field::Proposal) {
                 self.button(
                     d,
@@ -184,6 +244,9 @@ impl App {
                 d,
                 R(x + w - 112, y + h - 51, 90, 32),
                 match f {
+                    Field::ScanPath => "分析",
+                    Field::Import => "确认写入",
+                    Field::Idea => "发送",
                     Field::Search => "查找",
                     Field::New => "下一步",
                     Field::Plan | Field::Code | Field::Review | Field::Cross | Field::Brief => {
@@ -203,7 +266,7 @@ impl App {
         let w = self.w;
         d.label(R(23, 9, 250, 46), "P R O J E C T   M A P", 26, 3, INK);
         d.fill(R(275, 19, 1, 24), METAL);
-        d.label(R(294, 13, 150, 36), "开发地图", 15, 0, MUTED);
+        self.link_text(d, R(281, 14, 86, 34), "切换项目 ▾", Projects);
         if let Some(id) = self.g.handoff {
             self.link_text(
                 d,
@@ -291,31 +354,38 @@ impl App {
             true,
         );
     }
-    fn graph(&mut self, d: &mut Draw) {
+    fn graph(&mut self, d: &mut Draw, read_only: bool) {
         let r = self.canvas();
         let R(x, y, w, h) = r;
         self.hits.push((r, Pan));
         d.clip(r);
-        let step = (24. * self.zoom).round().max(13.) as i32;
-        let mut i = x + (self.tx as i32 - x).rem_euclid(step);
-        while i < x + w {
-            let mut j = y + (self.ty as i32 - y).rem_euclid(step);
-            while j < y + h {
-                d.fill(R(i, j, 1, 1), 0xb2b8be);
+        let step = (24. * self.zoom).max(13.);
+        let mut i = x as f32 + (self.tx - x as f32).rem_euclid(step);
+        while i < (x + w) as f32 {
+            let mut j = y as f32 + (self.ty - y as f32).rem_euclid(step);
+            while j < (y + h) as f32 {
+                d.fill(R(i.round() as i32, j.round() as i32, 1, 1), 0xb2b8be);
                 j += step
             }
             i += step
         }
         let z = self.zoom;
         let mut positions = HashMap::new();
-        let experiment_focus = self.active().is_some_and(|n| n.experiment);
-        let mut nodes: Vec<_> = self.g.visible().collect();
+        let impact = self
+            .nav
+            .impact
+            .map(|root| history::downstream(&self.g, root))
+            .unwrap_or_default();
+        let experiment_focus =
+            self.nav.impact.is_none() && self.active().is_some_and(|n| n.experiment);
+        let projection = self.nav.project(&self.g);
+        let mut nodes = projection.nodes;
         nodes.sort_by_key(|n| n.id == self.selected);
         let node_w = ((WIDTH as f32 * z).round() as i32).max(1);
         let node_h = ((HEIGHT as f32 * z).round() as i32).max(1);
         let first_card_hit = self.hits.len();
         for n in &nodes {
-            let (a, b) = if n.id == self.selected {
+            let (a, b) = if matches!(self.drag, Some(Drag::Node(id,..)) if n.id == id) {
                 self.moved.unwrap_or((n.x, n.y))
             } else {
                 (n.x, n.y)
@@ -327,7 +397,7 @@ impl App {
             if front == 1 {
                 d.veil(r, 150);
             }
-            for &(a, b) in &self.g.links {
+            for &(a, b) in &projection.links {
                 if let (Some(&(l, t, _)), Some(&(p, q, exp))) =
                     (positions.get(&a), positions.get(&b))
                 {
@@ -340,8 +410,12 @@ impl App {
                     if l + node_w <= p && (p < x || l + node_w > x + w) {
                         continue;
                     }
-                    let active = a == self.selected || b == self.selected;
-                    let color = if active {
+                    let affected = impact.contains_key(&b)
+                        && (self.nav.impact == Some(a) || impact.contains_key(&a));
+                    let active = affected || a == self.selected || b == self.selected;
+                    let color = if affected {
+                        0xc55b18
+                    } else if active {
                         ACTION
                     } else if exp {
                         0xaa8161
@@ -374,13 +448,80 @@ impl App {
                 }
                 let rect = R(a, b, node_w, node_h);
                 let over = rect.has(self.mouse.0, self.mouse.1);
-                card(d, n, rect, z, n.id == self.selected, over);
+
+                let group = n
+                    .group
+                    .get(self.nav.path.len())
+                    .filter(|_| self.nav.focus.is_none() && self.nav.impact.is_none());
+                let folded = projection.folded.get(&n.id);
+                if let Some(count) = folded {
+                    d.fill(rect, 0xe5e0dd);
+                    d.border(rect, ACTION);
+                    d.center(
+                        R(a, b, node_w, node_h / 2),
+                        group.unwrap(),
+                        (17. * z) as i32,
+                        1,
+                        INK,
+                    );
+                    d.center(
+                        R(a, b + node_h / 2, node_w, node_h / 2),
+                        &format!("{count} 项 · 双击进入"),
+                        (13. * z) as i32,
+                        0,
+                        MUTED,
+                    );
+                    self.hits.push((rect, Enter(n.id)));
+                } else {
+                    card(d, n, rect, z, n.id == self.selected, over);
+                    if impact.contains_key(&n.id) {
+                        d.border(rect.inset(-2), 0xc55b18);
+                        d.border(rect.inset(-3), 0xc55b18);
+                    }
+                }
+
+                if let Some(name) = group {
+                    let h = (node_h / 4).clamp(10, 24);
+                    let tag = R(a, b - h - 2, node_w, h);
+                    d.fill(tag, ACTION);
+                    d.label(
+                        tag.inset(1),
+                        &format!(
+                            " {} {}",
+                            if folded.is_some() {
+                                "＋ 展开"
+                            } else {
+                                "− 折叠"
+                            },
+                            name
+                        ),
+                        h.min(14) - 1,
+                        1,
+                        PAPER,
+                    );
+                    self.hits.push((tag, Fold(n.id)));
+                }
+                if folded.is_some() {
+                    continue;
+                }
                 self.hits.push((rect, Select(n.id)));
                 if z >= 0.36 {
                     self.hits
                         .push((R(a + node_w - 11, b + node_h / 2 - 11, 22, 22), Link(n.id)));
                 }
             }
+        }
+        if let Some(Drag::Box(a, b)) = self.drag {
+            let (u, v) = self.mouse;
+            d.border(R(a.min(u), b.min(v), (u - a).abs(), (v - b).abs()), ACTION);
+        }
+        if read_only {
+            if positions.is_empty() {
+                d.center(r, "此快照没有可见节点", 16, 1, MUTED)
+            }
+            d.unclip();
+            d.frame(r, 20, FRAME);
+            return;
         }
         if positions.is_empty() {
             d.center(R(x, y + h / 2 - 63, w, 36), "从第一个模块开始", 22, 1, INK);
@@ -394,7 +535,7 @@ impl App {
         }
         // Only clip cards and ports added here. Header links also use Select.
         for (hit, action) in &mut self.hits[first_card_hit..] {
-            if matches!(action, Select(_) | Link(_)) {
+            if matches!(action, Select(_) | Link(_) | Enter(_) | Fold(_)) {
                 let R(l, t, b, c) = *hit;
                 *hit = R(
                     l.max(x),
@@ -418,7 +559,7 @@ impl App {
             );
             d.fill(view, 0xf6f4f3);
             d.border(view, 0xac999a);
-            for n in self.g.visible() {
+            for n in self.nav.project(&self.g).nodes {
                 let rect = R(
                     (n.x as f32 * m + a) as _,
                     (n.y as f32 * m + b) as _,
@@ -487,8 +628,8 @@ fn card(d: &mut Draw, n: &Node, r: R, z: f32, selected: bool, hover: bool) {
     }
     d.dot(x + px(19), y + px(22), px(4).max(2), lamp(n.status));
     d.label(rel(31, 9, 58, 25), n.status.label(), px(12), 0, MUTED);
-    if n.experiment {
-        d.label(rel(88, 9, 97, 25), "实验分支", px(12), 0, FOCUS);
+    {
+        d.label(rel(88, 9, 97, 25), n.category(), px(12), 0, FOCUS);
     }
     d.text(
         rel(183, 9, 68, 25),
@@ -635,7 +776,62 @@ impl App {
                 );
                 self.hits.push((r, Status(s)));
             }
-            y += 49;
+            y += 38;
+            self.link_text(
+                d,
+                R(l, y, 125, 28),
+                &format!("类型 · {}", n.category()),
+                Edit(Field::Kind),
+            );
+            self.link_text(
+                d,
+                R(l + 128, y, 148, 28),
+                if n.date.is_empty() {
+                    "＋ 计划日期"
+                } else {
+                    &n.date
+                },
+                Edit(Field::Date),
+            );
+            y += 30;
+            self.link_text(d, R(l, y, 92, 28), "Git 记录", Git);
+            self.link_text(
+                d,
+                R(l + 92, y, 90, 28),
+                "纠正关联",
+                Edit(Field::Corrections),
+            );
+            self.link_text(
+                d,
+                R(l + 182, y, 93, 28),
+                if self.nav.impact.is_some() {
+                    "退出高亮"
+                } else {
+                    "下游影响"
+                },
+                Impact,
+            );
+            y += 30;
+            if let Some(base) = &n.baseline {
+                let stale = self.timeline.stale == Some(n.id);
+                let text = if stale {
+                    "文件已变化 · 请重新验证".to_string()
+                } else {
+                    format!(
+                        "验收基线  {} · {} 项",
+                        base.head.get(..10).unwrap_or("本地"),
+                        base.files.len()
+                    )
+                };
+                d.label(
+                    R(l, y, a, 26),
+                    &text,
+                    13,
+                    1,
+                    if stale { RED } else { MUTED },
+                );
+                y += 27;
+            }
             d.label(R(l, y, 124, 28), "需求说明", 14, 1, INK);
             self.link_text(d, R(l + a - 143, y, 90, 28), "AI 工作台", Ai(Command::Open));
             self.link_text(
@@ -700,6 +896,14 @@ impl App {
                 2,
                 MUTED,
             );
+            if total > 0 {
+                self.link_text(
+                    d,
+                    R(l + a - 115, y, 70, 28),
+                    "查看全部",
+                    Edit(Field::TaskDetails(None)),
+                );
+            }
             self.link_text(d, R(l + a - 40, y, 44, 28), "编辑", Edit(Field::Checklist));
             y += 33;
             for (i, t) in n.tasks.iter().enumerate() {
@@ -721,7 +925,9 @@ impl App {
                     0,
                     if t.done { MUTED } else { INK },
                 );
-                self.hits.push((r, Toggle(i)));
+                self.hits.push((R(l - 4, y, 30, 28), Toggle(i)));
+                self.hits
+                    .push((R(l + 26, y, a - 26, 28), Edit(Field::TaskDetails(Some(i)))));
                 y += 29
             }
             if total == 0 {
@@ -746,7 +952,29 @@ impl App {
                 );
                 self.hits.push((R(l, y, a - 33, 28), Locate(i)));
                 self.link_text(d, R(l + a - 27, y, 28, 28), "×", Detach(i));
-                y += 29
+                y += 29;
+                let p = self.file.resolve(path);
+                if !p.exists() {
+                    d.label(R(l, y, 68, 28), "已失效", 12, 1, RED);
+                    self.link_text(d, R(l + 72, y, 98, 28), "重新定位文件", Relocate(i, false));
+                    self.link_text(d, R(l + 172, y, 100, 28), "定位文件夹", Relocate(i, true));
+                    y += 30;
+                } else if p.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+                    matches!(
+                        s.to_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tiff" | "tif"
+                    )
+                }) {
+                    let r = R(l, y, a, 148);
+                    if y + 148 >= top && y < bottom {
+                        d.fill(r, SILVER);
+                        if !d.preview(&p, r) {
+                            d.center(r, "无法预览图片", 12, 0, MUTED)
+                        }
+                    }
+                    self.hits.push((r, Locate(i)));
+                    y += 156;
+                }
             }
             if n.files.is_empty() {
                 d.label(R(l, y, a, 24), "尚未关联本地文件", 12, 0, MUTED);
@@ -855,4 +1083,321 @@ impl App {
             }
         }
     }
+}
+impl App {
+    fn navigation_bar(&mut self, d: &mut Draw) {
+        let R(x, _, w, _) = self.canvas();
+        let right = x + w;
+        let available = w - 425;
+        self.link_text(
+            d,
+            R(right - 390, 123, 92, 28),
+            "导入源码",
+            Edit(Field::ScanPath),
+        );
+        self.link_text(
+            d,
+            R(right - 296, 123, 100, 28),
+            "一句话建图",
+            Ai(Command::Idea),
+        );
+        self.link_text(
+            d,
+            R(right - 196, 123, 97, 28),
+            "＋ 快照",
+            Edit(Field::Snapshot),
+        );
+        self.link_text(
+            d,
+            R(right - 98, 123, 98, 28),
+            &format!("回放 · {}", self.g.snapshots.len()),
+            Replay,
+        );
+        let count = self.tabs.len() + 1;
+        let width = (available / count as i32).min(175);
+        for i in 0..count {
+            let current = i == self.tab_pos;
+            let slot = if i > self.tab_pos { i - 1 } else { i };
+            let tab = if current { &*self } else { &self.tabs[slot] };
+            let r = R(x + i as i32 * width, 123, width - 2, 28);
+            d.fill(r, if current { ACTION } else { SILVER });
+            d.label(
+                R(r.0 + 6, 123, width - 10, 28),
+                &tab.g.name,
+                13,
+                1,
+                if current { PAPER } else { INK },
+            );
+            if !current {
+                self.hits.push((r, Tab(slot)))
+            }
+        }
+        if count > 1 {
+            self.link_text(d, R(right - 423, 123, 30, 28), "×", CloseTab)
+        }
+        for (i, label) in ["地图", "看板", "列表", "时间线"].into_iter().enumerate() {
+            let r = R(x + i as i32 * 53, 157, 52, 28);
+            d.center(
+                r,
+                label,
+                13,
+                1,
+                if self.nav.view == i { ACTION } else { INK },
+            );
+            if self.nav.view == i {
+                d.fill(R(r.0, 184, 52, 2), ACTION)
+            }
+            self.hits.push((r, View(i)));
+        }
+        self.link_text(
+            d,
+            R(x + 218, 157, 75, 28),
+            if self.nav.focus.is_some() {
+                "恢复全图"
+            } else {
+                "专注"
+            },
+            Focus,
+        );
+        if self.nav.focus.is_some() {
+            return;
+        }
+        self.button(
+            d,
+            R(x + 297, 157, 78, 26),
+            if self.nav.box_mode {
+                "拖框选取"
+            } else {
+                "框选分组"
+            },
+            BoxMode,
+            self.nav.box_mode,
+        );
+        let mut left = x + 385;
+        self.link_text(d, R(left, 157, 44, 28), "全图", Back(0));
+        left += 45;
+        let depth = self.nav.path.len();
+        if depth > 0 {
+            self.link_text(
+                d,
+                R(right - 52, 157, 52, 28),
+                "改名",
+                Edit(Field::RenameGroup),
+            );
+            let space = right - left - 55;
+            let visible = depth.min((space / 76).max(1) as usize);
+            for i in depth - visible..depth {
+                let label = format!("› {}", self.nav.path[i]);
+                let width = (space / visible as i32).min(140);
+                self.link_text(d, R(left, 157, width, 28), &label, Back(i + 1));
+                left += width;
+            }
+        }
+    }
+    fn rows(&mut self, d: &mut Draw) {
+        let r @ R(x, y, w, h) = self.canvas();
+        let mut nodes = self.nav.project(&self.g).nodes;
+        let board = self.nav.view == 1;
+        let time = self.nav.view == 3;
+        if time {
+            nodes.sort_by_key(|n| (n.date.is_empty(), &n.date, n.id))
+        }
+        let mut counts = [0; 4];
+        for n in &nodes {
+            counts[if board { n.status as usize } else { 0 }] += 1
+        }
+        let step = if board { 73 } else { 46 };
+        self.nav.limit = (counts.into_iter().max().unwrap() * step + 40 - h).max(0);
+        self.nav.offset = self.nav.offset.min(self.nav.limit);
+        d.fill(r, 0xe3e5e6);
+        if board {
+            for (i, s) in model::Status::ALL.into_iter().enumerate() {
+                let l = x + i as i32 * (w / 4);
+                d.fill(R(l, y, w / 4 - 4, 3), stripe(s));
+                d.center(
+                    R(l, y + 4, w / 4 - 4, 32),
+                    &format!("{}   {}", s.label(), counts[i]),
+                    13,
+                    1,
+                    INK,
+                )
+            }
+        } else {
+            d.label(
+                R(x + 12, y, 116, 36),
+                if time { "计划日期" } else { "模块编号" },
+                13,
+                1,
+                MUTED,
+            );
+            d.label(R(x + 136, y, w - 240, 36), "类型  /  模块", 13, 1, MUTED);
+            d.label(R(x + w - 87, y, 78, 36), "状态", 13, 1, MUTED)
+        }
+        let mut rows = [0; 4];
+        d.clip(R(x, y + 36, w, h - 36));
+        for n in nodes {
+            let col = if board { n.status as usize } else { 0 };
+            let top = y + 36 + rows[col] * step - self.nav.offset;
+            rows[col] += 1;
+            if top + step <= y + 36 || top >= y + h {
+                continue;
+            }
+            let width = if board { w / 4 } else { w };
+            let left = x + col as i32 * width;
+            let rect = R(left, top, width - 5, step - 5);
+            d.fill(
+                rect,
+                if self.selected == n.id {
+                    0xfff8f1
+                } else {
+                    0xf8f8f7
+                },
+            );
+            if self.selected == n.id {
+                d.border(rect, ACTION)
+            }
+            d.fill(R(left, top, 3, step - 5), stripe(n.status));
+            if board {
+                d.label(
+                    R(left + 9, top + 4, width - 18, 26),
+                    &format!("M-{:03} · {}", n.id, n.category()),
+                    12,
+                    0,
+                    MUTED,
+                );
+                d.label(R(left + 9, top + 29, width - 18, 30), &n.title, 14, 1, INK);
+            } else {
+                let key = if time {
+                    if n.date.is_empty() {
+                        "未排期".into()
+                    } else {
+                        n.date.clone()
+                    }
+                } else {
+                    format!("M-{:03}", n.id)
+                };
+                if time {
+                    d.fill(R(x + 12, top, 1, step), METAL);
+                    d.dot(x + 12, top + 20, 4, stripe(n.status))
+                }
+                d.label(R(x + 22, top, 110, 41), &key, 13, 0, MUTED);
+                d.label(
+                    R(x + 136, top, w - 235, 41),
+                    &format!("{}  /  {}", n.category(), n.title),
+                    14,
+                    1,
+                    INK,
+                );
+                d.label(R(x + w - 87, top, 78, 41), n.status.label(), 13, 1, INK)
+            }
+            let start = top.max(y + 36);
+            self.hits.push((
+                R(left, start, width - 5, (top + step - 5).min(y + h) - start),
+                Row(n.id),
+            ))
+        }
+        d.unclip()
+    }
+}
+impl App {
+    fn draw_playback(&mut self, d: &mut Draw) {
+        let p = self.timeline.replay.as_ref().unwrap();
+        let frame = &self.g.snapshots[p.index];
+        let (index, playing, pin) = (p.index, p.playing, p.pin);
+        let mut preview = App::new(self.hwnd, self.scale, File::default(), frame.map.clone());
+        preview.w = self.w;
+        preview.h = self.h;
+        preview.panel = false;
+        preview.selected = 0;
+        preview.fit();
+        preview.graph(d, true);
+        let date = history_time(frame.at);
+        d.label(
+            R(24, 20, self.w - 190, 40),
+            &format!(
+                "历史回放    {} / {}     {}",
+                index + 1,
+                self.g.snapshots.len(),
+                frame.name
+            ),
+            21,
+            1,
+            INK,
+        );
+        d.label(
+            R(24, 65, self.w - 60, 32),
+            &format!(
+                "{}    ·    {} 个模块    ·    {} 条连线    ·    只读",
+                date,
+                frame.map.nodes.len(),
+                frame.map.links.len()
+            ),
+            14,
+            0,
+            MUTED,
+        );
+        let hint = pin
+            .map(|i| {
+                format!(
+                    "对比起点  {}   ·   切换到另一帧后点击对比",
+                    self.g.snapshots[i].name
+                )
+            })
+            .unwrap_or_else(|| "默认与当前地图对比，设为起点可比较两帧。".into());
+        d.label(R(24, 145, self.w - 48, 34), &hint, 13, 0, MUTED);
+        self.button(
+            d,
+            R(self.w - 160, 24, 134, 34),
+            "退出回放",
+            ExitReplay,
+            true,
+        );
+        for (i, (title, act)) in [
+            ("上一帧", Step(-1)),
+            (if playing { "暂停" } else { "播放" }, Play),
+            ("下一帧", Step(1)),
+            (
+                if pin == Some(index) {
+                    "取消起点"
+                } else {
+                    "设为起点"
+                },
+                Pin,
+            ),
+            ("对比", Compare),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.button(
+                d,
+                R(24 + i as i32 * 118, 104, 108, 32),
+                title,
+                act,
+                act == Play,
+            )
+        }
+        d.label(
+            R(24, self.h - 42, self.w - 48, 34),
+            "← / → 切换快照      空格 播放或暂停      Esc 返回当前地图",
+            13,
+            0,
+            MUTED,
+        )
+    }
+}
+fn history_time(seconds: u64) -> String {
+    let t = seconds.saturating_add(11644473600).saturating_mul(10000000);
+    let ft = FILETIME {
+        dwLowDateTime: t as _,
+        dwHighDateTime: (t >> 32) as _,
+    };
+    let mut st = SYSTEMTIME::default();
+    unsafe {
+        windows_sys::Win32::System::Time::FileTimeToSystemTime(&ft, &mut st);
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    )
 }

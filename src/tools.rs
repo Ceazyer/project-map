@@ -401,7 +401,13 @@ pub fn call(path: &Path, name: &str, args: Value) -> Result<Value, String> {
             } else {
                 let p: Update = parse(args)?;
                 verify(&p.revision)?;
-                update(&mut g, p)?
+                let accepted = p.status == Some(Status::Done);
+                let id = update(&mut g, p)?;
+                if accepted {
+                    let n = g.get_mut(id).unwrap();
+                    n.baseline = Some(project_map::trace::baseline(&file, n));
+                }
+                id
             };
             let receipt = detail(&g, id)?;
             file.write(&g)?;
@@ -437,6 +443,11 @@ mod tests {
         let args = json!({"revision":task["revision"],"id":4,"checks":[{"number":1,"done":true},{"number":2,"done":true}],"report":"验证通过","status":"Done","files":["src/main.rs","src/main.rs"]});
         let receipt = call(&path, "update_node", args.clone()).unwrap();
         assert_eq!(receipt["node"]["report"], "验证通过");
+        let saved = File::load(path.clone()).unwrap().1;
+        assert_eq!(
+            saved.get(4).unwrap().baseline.as_ref().unwrap().files[0].0,
+            "src/main.rs"
+        );
         assert_eq!(receipt["node"]["files"], json!(["src/main.rs"]));
         assert!(receipt["handoff"].is_null());
         assert!(call(&path, "update_node", args)

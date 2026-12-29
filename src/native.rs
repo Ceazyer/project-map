@@ -7,6 +7,7 @@ use windows_sys::Win32::{
     UI::{
         Controls::{Dialogs::*, EM_SETLIMITTEXT, EM_SETSEL},
         HiDpi::*,
+        Input::Pointer::{GetPointerType, POINTER_FLAG_CANCELED},
         Shell::*,
     },
 };
@@ -14,6 +15,88 @@ use windows_sys::Win32::{
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 const TITLE: &str = "Project Map  /  开发地图";
 impl App {
+    pub fn project_menu(&mut self) {
+        let items = match self.recent.list() {
+            Ok(items) => items,
+            Err(e) => return self.alert(&format!("无法读取项目列表。{e}")),
+        };
+        let labels: Vec<_> = items
+            .iter()
+            .map(|item| {
+                let state = if !item.available() {
+                    "【失效】"
+                } else if self.file.is_current(&item.path) {
+                    "【当前】"
+                } else {
+                    ""
+                };
+                let label = format!("{state}{}    {}", item.name, item.path.display());
+                (
+                    state.is_empty(),
+                    wide(
+                        &label
+                            .replace(['\r', '\n', '\t', '\0'], " ")
+                            .replace('&', "&&"),
+                    ),
+                )
+            })
+            .collect();
+        // 1 opens the file picker. Even IDs switch, odd IDs remove the same row.
+        let id = unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return;
+            }
+            AppendMenuW(menu, MF_STRING, 1, wide("打开其他项目…").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            if items.is_empty() {
+                AppendMenuW(menu, MF_GRAYED, 0, wide("暂无最近项目").as_ptr());
+            } else {
+                let remove = CreatePopupMenu();
+                for (i, (enabled, label)) in labels.iter().enumerate() {
+                    let flags = if *enabled { MF_STRING } else { MF_GRAYED };
+                    AppendMenuW(menu, flags, 2 * i + 2, label.as_ptr());
+                    AppendMenuW(remove, MF_STRING, 2 * i + 3, label.as_ptr());
+                }
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                if AppendMenuW(menu, MF_POPUP, remove as usize, wide("从列表移除").as_ptr()) == 0
+                {
+                    DestroyMenu(remove);
+                }
+            }
+            let mut p = POINT {
+                x: (281. * self.scale) as i32,
+                y: (49. * self.scale) as i32,
+            };
+            ClientToScreen(self.hwnd, &mut p);
+            let choice = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                p.x,
+                p.y,
+                0,
+                self.hwnd,
+                null(),
+            );
+            DestroyMenu(menu);
+            choice as usize
+        };
+        match id {
+            0 => (),
+            1 => self.action(Action::Open),
+            _ => {
+                let path = &items[id / 2 - 1].path;
+                if id % 2 == 1 {
+                    match self.recent.remove(path) {
+                        Ok(()) => self.notify("已从列表移除，项目文件保留"),
+                        Err(e) => self.alert(&format!("移除失败。{e}")),
+                    }
+                } else if let Err(e) = self.switch_project(path.clone()) {
+                    self.alert(&format!("无法切换项目，保留当前地图。{e}"));
+                }
+            }
+        }
+    }
     pub fn alert(&self, msg: &str) {
         unsafe {
             MessageBoxW(
@@ -147,7 +230,17 @@ impl App {
         }
     }
     pub fn edit_box(&self, f: Field) -> R {
-        if self.ai.open && f.multi() {
+        if (self.ai.open && f.multi())
+            || matches!(
+                f,
+                Field::Import
+                    | Field::TaskDetails(None)
+                    | Field::Corrections
+                    | Field::GitInfo
+                    | Field::Paths
+                    | Field::Comparison
+            )
+        {
             let w = (self.w - 60).min(760);
             let h = (self.h - 60).min(if f == Field::Profile { 290 } else { 560 });
             return R((self.w - w) / 2, (self.h - h) / 2, w, h);
@@ -176,15 +269,44 @@ impl App {
             return;
         }
         let text = match f {
+            Field::ScanPath => self
+                .file
+                .path
+                .parent()
+                .unwrap_or(std::path::Path::new(""))
+                .display()
+                .to_string(),
             Field::Rename => self.g.name.clone(),
-            Field::New | Field::Add => String::new(),
+            Field::RenameGroup => self.nav.path.last().cloned().unwrap_or_default(),
+            Field::Snapshot | Field::Group | Field::New | Field::Add => String::new(),
             Field::Search => self.query.clone(),
             _ => {
                 let Some(n) = self.active() else { return };
                 match f {
+                    Field::Corrections => n.corrections.join("\n"),
+                    Field::Kind => n.category().into(),
+                    Field::Date => n.date.clone(),
                     Field::Title => n.title.clone(),
                     Field::Description => n.description.clone(),
                     Field::Checklist => n.checklist(),
+                    Field::TaskDetails(Some(i)) => {
+                        let Some(task) = n.tasks.get(i) else { return };
+                        task.text.clone()
+                    }
+                    Field::TaskDetails(None) => n
+                        .tasks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            format!(
+                                "{}.  {}  {}",
+                                i + 1,
+                                if t.done { "已完成" } else { "未完成" },
+                                t.text
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
                     _ => String::new(),
                 }
             }
@@ -206,7 +328,16 @@ impl App {
                 WS_CHILD
                     | WS_VISIBLE
                     | style
-                    | if matches!(f, Field::Output | Field::Proposal) {
+                    | if matches!(
+                        f,
+                        Field::Scanning
+                            | Field::Output
+                            | Field::Proposal
+                            | Field::TaskDetails(_)
+                            | Field::GitInfo
+                            | Field::Paths
+                            | Field::Comparison
+                    ) {
                         ES_READONLY as u32
                     } else {
                         0
@@ -231,7 +362,9 @@ impl App {
                 EM_SETLIMITTEXT,
                 if f == Field::Secret {
                     2049
-                } else if f == Field::Brief {
+                } else if f == Field::ScanPath {
+                    32767
+                } else if matches!(f, Field::Import | Field::Brief) {
                     500_000
                 } else if f.multi() {
                     100_000
@@ -247,17 +380,23 @@ impl App {
             });
             self.position_edit();
             SetFocus(child);
+            let at_start = f == Field::Import
+                || (self.ai.open && f.multi())
+                || matches!(
+                    f,
+                    Field::TaskDetails(_) | Field::GitInfo | Field::Paths | Field::Comparison
+                );
             SendMessageW(
                 child,
                 EM_SETSEL,
-                if self.ai.open && f.multi() {
+                if at_start {
                     0
                 } else if f.multi() {
                     text.encode_utf16().count()
                 } else {
                     0
                 },
-                if self.ai.open && f.multi() { 0 } else { -1 },
+                if at_start { 0 } else { -1 },
             );
         }
     }
@@ -304,14 +443,19 @@ impl App {
         let hd = BeginPaint(self.hwnd, &mut ps);
         let mut r = RECT::default();
         GetClientRect(self.hwnd, &mut r);
-        let dc = CreateCompatibleDC(hd);
-        let bmp = CreateCompatibleBitmap(hd, r.right, r.bottom);
-        let old = SelectObject(dc, bmp);
-        self.draw(&mut Draw::new(dc, self.scale));
-        BitBlt(hd, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
-        SelectObject(dc, old);
-        DeleteObject(bmp);
-        DeleteDC(dc);
+        let size = (r.right, r.bottom, self.scale);
+        if let Some(mut buffer) = self
+            .buffer
+            .take()
+            .filter(|b| b.size == size)
+            .or_else(|| BackBuffer::new(hd, size, (self.w, self.h)))
+        {
+            self.draw(&mut buffer.draw);
+            BitBlt(hd, 0, 0, r.right, r.bottom, buffer.draw.dc, 0, 0, SRCCOPY);
+            self.buffer = Some(buffer);
+        } else {
+            self.draw(&mut Draw::new(hd, self.scale));
+        }
         EndPaint(self.hwnd, &ps);
     }
     unsafe fn message(&mut self, msg: u32, wp: usize, lp: isize) -> Option<isize> {
@@ -319,7 +463,56 @@ impl App {
             x: lp as i16 as i32,
             y: (lp >> 16) as i16 as i32,
         };
-        if msg == WM_MOUSEWHEEL {
+        if matches!(
+            msg,
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED
+        ) {
+            let id = wp as u16 as u32;
+            if msg == WM_POINTERCAPTURECHANGED {
+                if !self.touch.tracks(id) {
+                    return None;
+                }
+                self.touch_end(id, true);
+            } else {
+                ScreenToClient(self.hwnd, &mut point);
+                let p = (point.x as f32 / self.scale, point.y as f32 / self.scale);
+                if msg == WM_POINTERDOWN {
+                    let mut kind = 0;
+                    if GetPointerType(id, &mut kind) == 0
+                        || kind != PT_TOUCH
+                        || !self.touch_begin(id, p)
+                    {
+                        return None;
+                    }
+                } else if !self.touch.tracks(id) {
+                    return None;
+                } else if (wp >> 16) as u32 & POINTER_FLAG_CANCELED != 0 {
+                    self.touch_end(id, true);
+                } else {
+                    self.touch_move(id, p);
+                    if msg == WM_POINTERUP {
+                        self.touch_end(id, false);
+                    }
+                }
+            }
+            self.redraw();
+            return Some(0);
+        }
+        if self.touch.active()
+            && matches!(
+                msg,
+                WM_LBUTTONDOWN
+                    | WM_LBUTTONDBLCLK
+                    | WM_LBUTTONUP
+                    | WM_MOUSEMOVE
+                    | WM_MOUSEWHEEL
+                    | WM_MOUSEHWHEEL
+                    | WM_CAPTURECHANGED
+            )
+        {
+            return Some(0);
+        }
+        if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
             ScreenToClient(self.hwnd, &mut point);
         }
         let pos = (
@@ -331,7 +524,9 @@ impl App {
             WM_PAINT => self.paint(),
             WM_PRINTCLIENT if wp != 0 => self.draw(&mut Draw::new(wp as HDC, self.scale)),
             WM_TIMER if wp == 3 => self.ai_poll(),
-            WM_TIMER if wp == 2 => self.refresh_view(false),
+            WM_TIMER if wp == 5 => self.poll_scan(),
+            WM_TIMER if wp == 4 => self.poll_git(),
+            WM_TIMER if wp == 2 => self.history_tick(),
             WM_TIMER if wp == 1 => {
                 KillTimer(self.hwnd, 1);
                 self.status.clear();
@@ -347,6 +542,7 @@ impl App {
                     self.mouse = pos;
                     self.motion();
                     self.up();
+                    ReleaseCapture();
                     self.redraw();
                 }
             }
@@ -371,14 +567,25 @@ impl App {
                     self.redraw();
                 }
             }
-            WM_MOUSEWHEEL => {
-                if self.ai.open || self.editor.is_some() || self.drag.is_some() {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                if self.timeline.replay.is_some()
+                    || self.ai.open
+                    || self.editor.is_some()
+                    || self.drag.is_some()
+                {
                     return Some(0);
                 }
                 let delta = (wp >> 16) as i16 as i32;
                 if self.canvas().has(pos.0, pos.1) {
-                    self.zoom_at(pos.0, pos.1, 1.12_f32.powf(delta as f32 / 120.))
-                } else if self.panel && pos.0 >= self.w - 340 {
+                    if self.nav.view != 0 {
+                        self.nav.offset = (self.nav.offset - delta / 2).clamp(0, self.nav.limit);
+                    } else if msg == WM_MOUSEHWHEEL {
+                        self.auto_fit = false;
+                        self.tx -= delta as f32 * 0.5;
+                    } else {
+                        self.zoom_at(pos.0, pos.1, 1.12_f32.powf(delta as f32 / 120.))
+                    }
+                } else if msg == WM_MOUSEWHEEL && self.panel && pos.0 >= self.w - 340 {
                     self.scroll = (self.scroll - delta / 2).clamp(0, self.max_scroll)
                 }
                 self.redraw()
@@ -387,7 +594,7 @@ impl App {
                 if self.editor.is_some() {
                     self.cancel_edit();
                     self.redraw()
-                } else if self.can_leave() {
+                } else if self.can_leave() && self.tabs.iter_mut().all(App::can_leave) {
                     DestroyWindow(self.hwnd);
                 }
             }
@@ -483,6 +690,7 @@ pub unsafe fn run() {
         (File::default(), Graph::new("临时项目".into()))
     });
     let mut app = App::new(hwnd, dpi as f32 / 96., file, g);
+    app.remember();
     app.size();
     APP.with(|a| *a.borrow_mut() = Some(app));
     SetTimer(hwnd, 2, 2000, None);
